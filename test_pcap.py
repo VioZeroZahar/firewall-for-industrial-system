@@ -1,24 +1,23 @@
+"""Run the firewall on ONE capture and print every Modbus message and decision.
+
+Usage:
+    python test_pcap.py "dataset/Modbus Dataset/benign/scada-hmi/<folder>/<file>.pcap"
+"""
+
+import sys
+
+from firewall.topology import create_firewall
 from simulator.pcap_reader import PcapReaderService
-from firewall.rules import FirewallRule
-from firewall.firewall import Firewall
 
-pcap_path = (
-    r"D:\PyCharm\python\SSI\dataset\Modbus Dataset\attack"
-    r"\external\network-wide\network-wide-normal-0.pcap"
-)
+def main():
+    if len(sys.argv) != 2:
+        print(__doc__)
+        return
 
-rule = FirewallRule(
-    name="Allow Authorized SCADA Read",
-    allowed_source_ips=["185.175.0.3"],
-    allowed_destination_ips=["185.175.0.4"],
-    allowed_protocols=["MODBUS"],
-    allowed_destination_ports=[502],
-    allowed_operations=["READ"],
-    allowed_directions=["SCADA_TO_PLC"]
-)
+    firewall = create_firewall()
+    reader = PcapReaderService(sys.argv[1])
 
-firewall = Firewall(rules=[rule])
+    reader.inspect_capture(firewall=firewall, max_packets=5000, max_messages=30)
 
-reader = PcapReaderService(pcap_path)
-
-reader.inspect_capture(firewall=firewall, max_packets=5000, max_messages=30)
+if __name__ == "__main__":
+    main()
