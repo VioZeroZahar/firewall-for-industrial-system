@@ -28,4 +28,5 @@ class FirewallLogger:
         )
 
         with self.log_file.open("a", encoding="utf-8") as file:
-            file.write(log_entry)
+            file.write(log_entry + chr(10))
+
