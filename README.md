@@ -1,120 +1,118 @@
-# Industrial Firewall Simulator
+# Industrial Network Firewall Simulator
 
-A software-based firewall simulator designed for industrial networks using Modbus TCP. The project evaluates network packets against configurable security rules and blocks unauthorized or potentially unsafe communication.
+A software firewall simulator for industrial networks that use Modbus TCP (SCADA). It inspects Modbus messages, applies security rules and decides ALLOW or BLOCK for each message. It is tested on simulated traffic and on the CIC Modbus 2023 dataset (PCAP captures). University project for industrial systems security.
 
-## Features
+## How it works
 
-- Rule-based packet filtering.
-- Default-deny security policy: packets that do not match an allow rule are blocked.
-- Filtering based on source IP, destination port, protocol, operation, and traffic direction.
-- Detection and blocking of unauthorized source addresses.
-- Blocking of unauthorized write operations.
-- Detection of invalid destination ports.
-- Detection of unsolicited PLC responses.
-- Logging of firewall decisions.
-- Offline analysis of PCAP network captures using Scapy.
-- Automated tests using pytest.
+For every Modbus message the firewall applies these steps in order:
 
-## Project Structure
+1. A malformed Modbus segment is blocked (`MALFORMED_MODBUS_FRAME`).
+2. A PLC response that matches an earlier authorized request (same addresses, ports, transaction ID and function code, inside the timeout) is allowed. The request is then consumed.
+3. A PLC response without a matching request is blocked (`UNSOLICITED_PLC_RESPONSE`).
+4. A request is allowed if it matches an allow rule. The request is remembered so that its response can be authorized.
+5. Anything else is blocked (default-deny policy).
+
+The request timeout (30 seconds by default) is measured with the packet timestamps, so offline PCAP analysis behaves like live traffic.
+
+### Rules for the dataset (`firewall/topology.py`)
+
+| Role | Address |
+|---|---|
+| Secure SCADA HMI | 185.175.0.2 |
+| Normal SCADA HMI | 185.175.0.3 |
+| IED1A, IED1B, IED4C | 185.175.0.4, 185.175.0.5, 185.175.0.8 |
+
+One allow rule: a SCADA HMI may send Modbus requests to an IED on port 502, direction SCADA to PLC, operations READ or WRITE, and only function codes 1 to 6 (read coils, discrete inputs, holding registers, input registers, write single coil, write single register). The BENIGN captures contain only these function codes. Roles come from the dataset README.
+
+### Block reasons
+
+`SOURCE_IP_NOT_ALLOWED`, `DESTINATION_IP_NOT_ALLOWED`, `PROTOCOL_NOT_ALLOWED`, `DESTINATION_PORT_NOT_ALLOWED`, `OPERATION_NOT_ALLOWED`, `FUNCTION_CODE_NOT_ALLOWED`, `DIRECTION_NOT_ALLOWED`, `UNSOLICITED_PLC_RESPONSE`, `MALFORMED_MODBUS_FRAME`, `NO_RULES_CONFIGURED`.
+
+## Project structure
 
 ```text
-SSI/
-├── firewall/
-│   ├── firewall.py
-│   ├── logger.py
-│   ├── packet.py
-│   └── rules.py
-├── simulator/
-│   ├── attack_simulator.py
-│   ├── pcap_reader.py
-│   └── traffic_generator.py
-├── tests/
-│   └── test_firewall.py
-├── logs/
-├── main.py
-├── test_attacks.py
-├── test_pcap.py
-├── requirements.txt
-└── README.md
+firewall/
+  packet.py        Modbus message model
+  rules.py         allow rules (IP, protocol, port, operation, function code, direction)
+  firewall.py      decision engine and request/response tracking
+  topology.py      dataset roles and the rules built from them
+  logger.py        decision log
+simulator/
+  pcap_reader.py   reads PCAP files, extracts Modbus messages
+  traffic_generator.py, attack_simulator.py   synthetic scenarios
+tests/             47 automated tests
+evaluate_dataset.py   runs the firewall on the whole dataset
+main.py, test_attacks.py, test_pcap.py   demo scripts
+reports/           saved evaluation results
 ```
 
-## Requirements
+## Requirements and installation
 
-- Python 3.11 or compatible Python 3 version
-- Scapy 2.8.0
-- pytest 9.1.1
-
-## Installation
-
-Clone the repository and open its directory:
+Python 3.11, Scapy 2.8.0, pytest 9.1.1.
 
 ```bash
 git clone https://github.com/VioZeroZahar/firewall-for-industrial-system.git
 cd firewall-for-industrial-system
-```
-
-Create and activate a virtual environment.
-
-On Windows PowerShell:
-
-```powershell
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
-```
-
-Install dependencies:
-
-```bash
 python -m pip install -r requirements.txt
 ```
 
-## Running the Simulator
-
-Run the main simulation:
+## Running
 
 ```bash
-python main.py
+python main.py                  # one legitimate request and four simulated attacks
+python test_attacks.py          # the attack scenarios with a summary
+python test_pcap.py "<capture.pcap>"   # every message of one capture and its decision
+python evaluate_dataset.py      # whole dataset (first 5000 packets per capture)
+python evaluate_dataset.py --max-packets 0   # whole captures (slow)
+python -m pytest tests -v       # automated tests
 ```
 
-Run the attack scenarios:
+`main.py` and `test_attacks.py` use a small synthetic network (192.168.1.x) and their own read-only rule. They are independent of the dataset rules.
 
-```bash
-python test_attacks.py
-```
+Each evaluation run is saved in `reports/runs/<date_time>/` (`dataset_evaluation.csv` and `summary.txt`), so earlier results are never overwritten.
 
-The attack simulation includes unauthorized source addresses, unauthorized write operations, invalid destination ports, and unsolicited PLC responses.
+## Dataset
 
-## Running Automated Tests
+[CIC Modbus Dataset 2023](https://www.unb.ca/cic/datasets/modbus-2023.html): PCAP captures from a simulated substation, 62 BENIGN and 108 ATTACK captures, plus CSV attack logs. It is not part of this repository. Put it in `dataset/Modbus Dataset/` (with `benign/` and `attack/` inside). The folder is ignored by Git.
 
-Execute the test suite:
+## Evaluation results
 
-```bash
-python -m pytest tests/test_firewall.py -v
-```
+Run of 2026-12-07, first 5000 packets of each capture, 170 captures, no errors.
 
-The current test suite contains eight tests covering authorized traffic, blocked traffic, direction validation, and PLC response handling.
+| | Messages | ALLOW | BLOCK |
+|---|---|---|---|
+| BENIGN | 56,441 | 56,408 (99.94%) | 33 (0.06%) |
+| ATTACK | 87,032 | 85,718 (98.49%) | 1,314 (1.51%) |
 
-## PCAP Analysis
+The first version of the evaluation blocked all 56,441 BENIGN messages, because its rule used addresses that do not exist in the dataset.
 
-The project can analyze offline PCAP captures containing Modbus TCP traffic:
+ATTACK, by scenario (messages / ALLOW / BLOCK):
 
-```bash
-python test_pcap.py
-```
+| Scenario | Messages | ALLOW | BLOCK |
+|---|---|---|---|
+| external | 6,093 | 4,813 | 1,280 |
+| compromised-scada | 49,225 | 49,199 | 26 |
+| compromised-ied | 31,714 | 31,706 | 8 |
 
-The PCAP analysis script expects the dataset to be available at the path configured in the script. The dataset is not included in this repository and must be obtained separately.
+How to read this: the ATTACK folders also contain normal traffic, so the ALLOW share of ATTACK is not a miss rate and the BLOCK share is not a detection rate. All traffic of the external attacker (185.175.0.7) is blocked. Block reasons in ATTACK: `SOURCE_IP_NOT_ALLOWED` 1,279, `UNSOLICITED_PLC_RESPONSE` 33, `MALFORMED_MODBUS_FRAME` 2. In BENIGN there are 0 malformed segments and 0 segments with several Modbus messages, while ATTACK has 35 such segments.
 
-## Security Model
+## Known limitations
 
-The firewall follows a default-deny approach. A packet is allowed when it matches an applicable rule or qualifies as an authorized response to a previously permitted request. Unauthorized traffic is blocked and the decision can be recorded in the firewall log.
+- Rules work on addresses, operations and function codes. A compromised SCADA that uses its own address and normal function codes is allowed (compromised-scada). There is no rate limiting yet.
+- Compromised IED attacks happen in the responses (replay, delay, false data injection). The firewall only checks that a response matches a request, the function code and the timeout.
+- No TCP stream reassembly. A Modbus message split over several TCP segments is blocked as malformed. No such case appeared in the BENIGN captures that were read.
+- By default only the first 5000 packets of each capture are read.
+- The attack logs are not used yet. There is no per-message ground truth, so there are no TP/FP/FN, precision or recall values yet.
+- The 33 BENIGN responses blocked as unsolicited are not explained yet.
+- Source addresses are trusted. A spoofed address of a legitimate SCADA is not detected.
+- Offline analysis only. This is not a production firewall and does not filter live traffic.
 
-## Limitations
+## Planned work
 
-- The simulator is not a production-ready firewall and does not directly filter live network traffic.
-- PCAP analysis does not currently perform TCP stream reassembly.
-- Modbus TCP parsing and request-response validation are simplified.
-- Authorized request tracking does not yet implement expiration timeouts.
+Ground truth from the attack logs and evaluation metrics, rate limiting, a rule for several Modbus messages in one segment, attack scenarios that try to bypass the rules, charts.
 
 ## Disclaimer
 
-This project is intended for educational and research purposes in industrial network cybersecurity.
+Educational and research use.
