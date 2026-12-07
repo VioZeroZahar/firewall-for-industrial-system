@@ -1,7 +1,11 @@
 from firewall.packet import Packet
 from firewall.rules import FirewallRule
 from firewall.logger import FirewallLogger
-import time
+
+# Operation name given to a port 502 segment that is not made only of complete,
+# valid Modbus frames. The PCAP reader creates such packets; the firewall always
+# blocks them (fail closed).
+MALFORMED_OPERATION = "MALFORMED"
 
 class Firewall:
     # Inițializează firewall-ul cu regulile, politica implicită și logger-ul.
@@ -30,13 +34,14 @@ class Firewall:
             packet.transaction_id
         )
 
-    def _remove_expired_requests(self):
-        current_time = time.monotonic()
-
+    # Expiry is measured with the packet timestamps (capture time), not with the
+    # computer clock, so analysing a PCAP offline behaves like the real traffic.
+    def _remove_expired_requests(self, current_time):
         expired_keys = [
             key
             for key, request_data in self.authorized_requests.items()
-            if current_time - request_data["created_at"] >= self.request_timeout
+            if (current_time - request_data["created_at"]).total_seconds()
+            >= self.request_timeout
         ]
 
         for key in expired_keys:
@@ -82,8 +87,20 @@ class Firewall:
             return False
 
         return not self._response_matches_authorized_request(packet)
+
     def inspect_packet(self, packet: Packet):
-        self._remove_expired_requests()
+        self._remove_expired_requests(packet.timestamp)
+
+        if packet.operation == MALFORMED_OPERATION:
+            decision = {
+                "action": "BLOCK",
+                "rule": None,
+                "reason": "MALFORMED_MODBUS_FRAME"
+            }
+
+            self.logger.log_decision(packet, decision)
+            return decision
+
         if self._response_matches_authorized_request(packet):
             decision = {
                 "action": "ALLOW",
@@ -129,7 +146,7 @@ class Firewall:
                 ):
                     self.authorized_requests[self._request_key(packet)]= {
                         "function_code": packet.function_code,
-                        "created_at": time.monotonic()
+                        "created_at": packet.timestamp
                     }
                 self.logger.log_decision(packet, decision)
                 return decision

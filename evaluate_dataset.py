@@ -33,7 +33,8 @@ CSV_FIELDS = [
     "allowed",
     "blocked",
     "unknown",
-    "port502_undecoded",
+    "port502_malformed",
+    "stacked_segments",
     "tcp_other_port",
     "not_ipv4_tcp",
     "errors",
@@ -46,7 +47,7 @@ def format_counter(counter):
     return "; ".join(f"{key}: {count}" for key, count in counter.most_common())
 
 def percent(part, whole):
-    return f"{100 * part / whole:.1f}%" if whole else "n/a"
+    return f"{100 * part / whole:.2f}%" if whole else "n/a"
 
 def evaluate_capture(pcap_path, category, dataset_dir, max_packets):
     # A new firewall for every capture, so tracked requests never leak between files.
@@ -94,7 +95,8 @@ def evaluate_capture(pcap_path, category, dataset_dir, max_packets):
         "allowed": counts["allowed"],
         "blocked": counts["blocked"],
         "unknown": counts["unknown"],
-        "port502_undecoded": reader.stats["port502_undecoded"],
+        "port502_malformed": reader.stats["port502_malformed"],
+        "stacked_segments": reader.stats["stacked_segments"],
         "tcp_other_port": reader.stats["tcp_other_port"],
         "not_ipv4_tcp": reader.stats["not_ipv4_tcp"],
         "errors": counts["errors"],
@@ -135,9 +137,9 @@ def print_summary(results, max_packets):
         print(f"  Modbus messages: {messages}")
         print(f"  ALLOW: {total('allowed')} ({percent(total('allowed'), messages)})")
         print(f"  BLOCK: {total('blocked')} ({percent(total('blocked'), messages)})")
-        print(f"  Port 502 payloads not decoded (not inspected): {total('port502_undecoded')}")
-        print(
-            "  Non-Modbus traffic ignored: "
+        print(f"  Malformed port 502 segments (blocked): {total('port502_malformed')}")
+        print(f"  Segments with several Modbus messages (stacked): {total('stacked_segments')}")
+        print("  Non-Modbus traffic ignored: "
             f"TCP other ports={total('tcp_other_port')}, "
             f"non IPv4/TCP={total('not_ipv4_tcp')}"
         )

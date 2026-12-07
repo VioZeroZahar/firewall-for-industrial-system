@@ -1,7 +1,6 @@
 from dataclasses import dataclass
 from firewall.packet import Packet
 
-
 @dataclass
 class FirewallRule:
     # Reprezintă o regulă care stabilește dacă un pachet este permis.
@@ -12,6 +11,15 @@ class FirewallRule:
     allowed_destination_ports: list[int]
     allowed_operations: list[str]
     allowed_directions: list[str]
+    # Optional whitelist of Modbus function codes. None means "any function code".
+    # When it is set, a request without a function code is not allowed.
+    allowed_function_codes: list[int] | None = None
+
+    def _function_code_allowed(self, packet: Packet):
+        if self.allowed_function_codes is None:
+            return True
+
+        return packet.function_code in self.allowed_function_codes
 
     # Verifică dacă pachetul respectă toate condițiile regulii.
     def matches(self, packet: Packet):
@@ -32,6 +40,9 @@ class FirewallRule:
         if packet.operation.upper() not in [
             operation.upper() for operation in self.allowed_operations
         ]:
+            return False
+
+        if not self._function_code_allowed(packet):
             return False
 
         if packet.direction.upper() not in [
@@ -60,6 +71,9 @@ class FirewallRule:
             operation.upper() for operation in self.allowed_operations
         ]:
             return "OPERATION_NOT_ALLOWED"
+
+        if not self._function_code_allowed(packet):
+            return "FUNCTION_CODE_NOT_ALLOWED"
 
         if packet.direction.upper() not in [
             direction.upper() for direction in self.allowed_directions

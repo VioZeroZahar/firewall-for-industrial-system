@@ -26,6 +26,9 @@ SCADA_IPS = [SECURE_SCADA_IP, SCADA_IP]
 IED_IPS = ["185.175.0.4", "185.175.0.5", "185.175.0.8"]
 MODBUS_PORT = 502
 
+# Function codes seen in the BENIGN captures: 1-4 read coils / discrete inputs /
+# holding registers / input registers, 5 write single coil, 6 write single register.
+ALLOWED_FUNCTION_CODES = [1, 2, 3, 4, 5, 6]
 def build_rules():
     """Return the allow rules. Everything that matches no rule is blocked.
 
@@ -44,6 +47,7 @@ def build_rules():
             allowed_destination_ports=[MODBUS_PORT],
             allowed_operations=["READ", "WRITE"],
             allowed_directions=["SCADA_TO_PLC"],
+            allowed_function_codes=list(ALLOWED_FUNCTION_CODES),
         )
     ]
 

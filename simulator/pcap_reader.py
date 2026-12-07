@@ -1,17 +1,19 @@
 from collections import Counter
 from scapy.all import PcapReader, IP, TCP
 from datetime import datetime
+from firewall.firewall import MALFORMED_OPERATION
 from firewall.packet import Packet
 
 class PcapReaderService:
     def __init__(self, file_path):
         self.file_path = file_path
-        # Counters filled by inspect_capture (packets read, traffic that was
-        # not inspected, undecodable port 502 payloads).
+        # Counters filled by inspect_capture: packets read, traffic that is not
+        # Modbus, malformed port 502 segments, segments with several messages.
         self.stats = Counter()
 
-    # Identifica mesajele Modbus TCP.
-    def decode_modbus_payload(self, payload):
+    # Reads Modbus TCP frames from one TCP payload. Returns the decoded messages
+    # and the number of bytes that could not be decoded (0 = payload is clean).
+    def _parse_frames(self, payload):
         messages = []
         offset = 0
 
@@ -51,7 +53,11 @@ class PcapReaderService:
 
             offset += total_length
 
-        return messages
+        return messages, len(payload) - offset
+
+    # Identifica mesajele Modbus TCP.
+    def decode_modbus_payload(self, payload):
+        return self._parse_frames(payload)[0]
 
     def create_packet(self, captured_packet, message):
         source_port = captured_packet[TCP].sport
@@ -116,13 +122,21 @@ class PcapReaderService:
                 if not payload:
                     continue
 
-                messages = self.decode_modbus_payload(payload)
+                messages, undecoded_bytes = self._parse_frames(payload)
 
-                if not messages:
-                    # Data on port 502 that is not a complete Modbus message
-                    # (malformed or split over several TCP segments). It is
-                    # NOT passed to the firewall yet; it is only counted here.
-                    self.stats["port502_undecoded"] += 1
+                if undecoded_bytes:
+                    # Fail closed: a segment that is not made only of complete,
+                    # valid Modbus frames is blocked as a whole. Without TCP
+                    # reassembly, a legitimate message split over two segments
+                    # would also end up here (known limitation).
+                    self.stats["port502_malformed"] += 1
+                    messages = [{
+                        "transaction_id": None,
+                        "function_code": None,
+                        "operation": MALFORMED_OPERATION
+                    }]
+                elif len(messages) > 1:
+                    self.stats["stacked_segments"] += 1
 
                 for message in messages:
                     packet=self.create_packet(captured_packet, message)
@@ -130,6 +144,7 @@ class PcapReaderService:
                     decision = firewall.inspect_packet(packet)
 
                     if verbose:
+                        print()
                         print(f"Packet: {packet}")
                         print(f"Function code: {packet.function_code}")
                         print(f"Transaction ID: {packet.transaction_id}")
@@ -150,11 +165,9 @@ class PcapReaderService:
                     break
 
         if verbose:
+            print()
             print(f"Packets analyzed: {self.stats['packets_scanned']}")
             print(f"MODBUS messages identified: {messages_found}")
-            print(
-                "Port 502 payloads not decoded: "
-                f"{self.stats['port502_undecoded']}"
-            )
+            print(f"Malformed port 502 segments: {self.stats['port502_malformed']}")
 
         return decisions

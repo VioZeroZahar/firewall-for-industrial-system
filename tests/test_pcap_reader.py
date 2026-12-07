@@ -10,6 +10,10 @@ from simulator.pcap_reader import PcapReaderService
 IED = IED_IPS[0]
 EXTERNAL_ATTACKER_IP = "185.175.0.7"
 
+READ_DATA = bytes([0, 0, 0, 1])           # start address 0, quantity 1
+READ_RESPONSE_DATA = bytes([2, 0, 1])     # byte count 2, one register
+WRITE_COIL_DATA = bytes([0, 1, 255, 0])   # coil 1 = ON
+
 def modbus_frame(transaction_id, function_code, data=b"", protocol_id=0):
     # MBAP header (transaction id, protocol id, length, unit id) + function code + data.
     pdu = bytes([function_code]) + data
@@ -17,7 +21,7 @@ def modbus_frame(transaction_id, function_code, data=b"", protocol_id=0):
         transaction_id.to_bytes(2, "big")
         + protocol_id.to_bytes(2, "big")
         + (len(pdu) + 1).to_bytes(2, "big")
-        + b"\x01"
+        + bytes([1])
         + pdu
     )
 
@@ -44,9 +48,12 @@ def inspect(tmp_path, segments):
 def actions(decisions):
     return [item["decision"]["action"] for item in decisions]
 
+def reasons(decisions):
+    return [item["decision"]["reason"] for item in decisions]
+
 def test_legitimate_read_and_its_response_are_allowed(tmp_path):
-    request = modbus_frame(1, 3, b"\x00\x00\x00\x02")
-    response = modbus_frame(1, 3, b"\x04\x00\x01\x00\x02")
+    request = modbus_frame(1, 3, READ_DATA)
+    response = modbus_frame(1, 3, READ_RESPONSE_DATA)
 
     _, decisions = inspect(tmp_path, [
         tcp_segment(SCADA_IP, IED, 40000, 502, request),
@@ -56,35 +63,58 @@ def test_legitimate_read_and_its_response_are_allowed(tmp_path):
     assert actions(decisions) == ["ALLOW", "ALLOW"]
 
 def test_write_from_external_attacker_is_blocked(tmp_path):
-    write = modbus_frame(5, 5, b"\x00\x01\xff\x00")
+    write = modbus_frame(5, 5, WRITE_COIL_DATA)
 
     _, decisions = inspect(tmp_path, [
         tcp_segment(EXTERNAL_ATTACKER_IP, IED, 41000, 502, write),
     ])
 
     assert actions(decisions) == ["BLOCK"]
-    assert decisions[0]["decision"]["reason"] == "SOURCE_IP_NOT_ALLOWED"
+    assert reasons(decisions) == ["SOURCE_IP_NOT_ALLOWED"]
 
 def test_two_messages_in_one_segment_are_both_inspected(tmp_path):
-    payload = modbus_frame(1, 3, b"\x00\x00\x00\x01") + modbus_frame(2, 3, b"\x00\x00\x00\x01")
+    payload = modbus_frame(1, 3, READ_DATA) + modbus_frame(2, 3, READ_DATA)
 
-    _, decisions = inspect(tmp_path, [
+    reader, decisions = inspect(tmp_path, [
         tcp_segment(SCADA_IP, IED, 40000, 502, payload),
     ])
 
     assert actions(decisions) == ["ALLOW", "ALLOW"]
+    assert reader.stats["stacked_segments"] == 1
 
-def test_malformed_port_502_payload_is_counted_as_not_decoded(tmp_path):
-    # Protocol ID 7 is invalid for Modbus TCP. At the moment such payloads are
-    # only counted, not blocked (known limitation, to be fixed).
-    malformed = modbus_frame(1, 3, b"\x00\x00\x00\x01", protocol_id=7)
+def test_invalid_protocol_id_is_blocked_as_malformed(tmp_path):
+    malformed = modbus_frame(1, 3, READ_DATA, protocol_id=7)
 
     reader, decisions = inspect(tmp_path, [
         tcp_segment(SCADA_IP, IED, 40000, 502, malformed),
     ])
 
-    assert decisions == []
-    assert reader.stats["port502_undecoded"] == 1
+    assert actions(decisions) == ["BLOCK"]
+    assert reasons(decisions) == ["MALFORMED_MODBUS_FRAME"]
+    assert reader.stats["port502_malformed"] == 1
+
+def test_length_field_larger_than_the_data_is_blocked(tmp_path):
+    # Length manipulation: the header announces more bytes than the segment has.
+    frame = bytearray(modbus_frame(1, 3, READ_DATA))
+    frame[4:6] = (200).to_bytes(2, "big")
+
+    _, decisions = inspect(tmp_path, [
+        tcp_segment(SCADA_IP, IED, 40000, 502, bytes(frame)),
+    ])
+
+    assert actions(decisions) == ["BLOCK"]
+    assert reasons(decisions) == ["MALFORMED_MODBUS_FRAME"]
+
+def test_valid_frame_followed_by_garbage_blocks_the_whole_segment(tmp_path):
+    # The valid frame must not be forwarded when the rest of the segment is bad.
+    payload = modbus_frame(1, 3, READ_DATA) + bytes([9, 9, 9])
+
+    _, decisions = inspect(tmp_path, [
+        tcp_segment(SCADA_IP, IED, 40000, 502, payload),
+    ])
+
+    assert actions(decisions) == ["BLOCK"]
+    assert reasons(decisions) == ["MALFORMED_MODBUS_FRAME"]
 
 def test_traffic_on_other_ports_is_not_inspected(tmp_path):
     reader, decisions = inspect(tmp_path, [
