@@ -5,6 +5,11 @@ Usage:
     python evaluate_dataset.py --max-packets 0    # whole captures (slow)
     python evaluate_dataset.py --dataset "path/to/Modbus Dataset"
 
+Every run is saved in its own folder, reports/runs/<date_time>/, so earlier
+results are never overwritten:
+    dataset_evaluation.csv   one row per capture
+    summary.txt              the summary printed at the end
+
 Important: the folder (benign / attack) is NOT a per-message label. The attack
 captures also contain normal traffic, so the numbers below describe what the
 firewall does with the traffic. They are not detection metrics (TP/FP/...).
@@ -13,6 +18,7 @@ firewall does with the traffic. They are not detection metrics (TP/FP/...).
 import argparse
 import csv
 from collections import Counter
+from datetime import datetime
 from pathlib import Path
 
 from firewall.logger import FirewallLogger
@@ -20,7 +26,7 @@ from firewall.topology import create_firewall
 from simulator.pcap_reader import PcapReaderService
 
 DEFAULT_DATASET_DIR = Path("dataset") / "Modbus Dataset"
-REPORT_PATH = Path("reports") / "dataset_evaluation.csv"
+DEFAULT_OUTPUT_DIR = Path("reports") / "runs"
 DEFAULT_MAX_PACKETS = 5000
 CATEGORIES = ("benign", "attack")
 
@@ -103,18 +109,19 @@ def evaluate_capture(pcap_path, category, dataset_dir, max_packets):
         "block_reasons": format_counter(reasons),
         "blocked_sources": format_counter(blocked_sources),
         "error_details": error_message,
-        # Kept for the console summary only (not written to the CSV).
+        # Kept for the summary only (not written to the CSV).
         "_reasons": reasons,
         "_sources": blocked_sources
     }
 
-def print_summary(results, max_packets):
-    print("=== Summary ===")
+def build_summary(results, max_packets):
+    """Return the summary as a list of text lines."""
+    lines = []
 
     if max_packets is None:
-        print("Whole captures were read.")
+        lines.append("Whole captures were read.")
     else:
-        print(f"NOTE: only the first {max_packets} packets of each capture were read.")
+        lines.append(f"NOTE: only the first {max_packets} packets of each capture were read.")
 
     for category in CATEGORIES:
         rows = [r for r in results if r["category"] == category]
@@ -133,36 +140,40 @@ def print_summary(results, max_packets):
             reasons.update(row["_reasons"])
             sources.update(row["_sources"])
 
-        print(f"{category.upper()} ({len(rows)} captures)")
-        print(f"  Modbus messages: {messages}")
-        print(f"  ALLOW: {total('allowed')} ({percent(total('allowed'), messages)})")
-        print(f"  BLOCK: {total('blocked')} ({percent(total('blocked'), messages)})")
-        print(f"  Malformed port 502 segments (blocked): {total('port502_malformed')}")
-        print(f"  Segments with several Modbus messages (stacked): {total('stacked_segments')}")
-        print("  Non-Modbus traffic ignored: "
+        lines.append("")
+        lines.append(f"{category.upper()} ({len(rows)} captures)")
+        lines.append(f"  Modbus messages: {messages}")
+        lines.append(f"  ALLOW: {total('allowed')} ({percent(total('allowed'), messages)})")
+        lines.append(f"  BLOCK: {total('blocked')} ({percent(total('blocked'), messages)})")
+        lines.append(f"  Malformed port 502 segments (blocked): {total('port502_malformed')}")
+        lines.append(f"  Segments with several Modbus messages (stacked): {total('stacked_segments')}")
+        lines.append(
+            "  Non-Modbus traffic ignored: "
             f"TCP other ports={total('tcp_other_port')}, "
             f"non IPv4/TCP={total('not_ipv4_tcp')}"
         )
-        print(f"  Captures with 0 Modbus messages: {sum(1 for r in rows if r['messages'] == 0)}")
-        print(f"  Captures with errors: {total('errors')}")
-        print(f"  Block reasons: {format_counter(reasons) or '-'}")
-        print(f"  Blocked source IPs: {format_counter(sources) or '-'}")
+        lines.append(f"  Captures with 0 Modbus messages: {sum(1 for r in rows if r['messages'] == 0)}")
+        lines.append(f"  Captures with errors: {total('errors')}")
+        lines.append(f"  Block reasons: {format_counter(reasons) or '-'}")
+        lines.append(f"  Blocked source IPs: {format_counter(sources) or '-'}")
+        lines.append("  Per group (messages / ALLOW / BLOCK):")
 
-        print("  Per group (messages / ALLOW / BLOCK):")
-        groups = sorted({r["group"] for r in rows})
-
-        for group in groups:
+        for group in sorted({r["group"] for r in rows}):
             group_rows = [r for r in rows if r["group"] == group]
-            print(
+            lines.append(
                 f"    {group}: "
                 f"{sum(r['messages'] for r in group_rows)} / "
                 f"{sum(r['allowed'] for r in group_rows)} / "
                 f"{sum(r['blocked'] for r in group_rows)}"
             )
 
-    print("Reading guide: BENIGN should be (almost) all ALLOW. ATTACK captures "
+    lines.append("")
+    lines.append(
+        "Reading guide: BENIGN should be (almost) all ALLOW. ATTACK captures "
         "also contain normal traffic, so their BLOCK share is not a detection rate."
     )
+
+    return lines
 
 def parse_args():
     parser = argparse.ArgumentParser(description=__doc__.strip().splitlines()[0])
@@ -177,6 +188,11 @@ def parse_args():
         default=DEFAULT_MAX_PACKETS,
         help="packets read per capture (0 = whole capture)"
     )
+    parser.add_argument(
+        "--output-dir",
+        default=str(DEFAULT_OUTPUT_DIR),
+        help="folder where one sub-folder per run is created"
+    )
     return parser.parse_args()
 
 def main():
@@ -188,6 +204,8 @@ def main():
         print(f"Dataset directory does not exist: {dataset_dir}")
         return
 
+    run_name = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+    run_dir = Path(args.output_dir) / run_name
     results = []
 
     for category in CATEGORIES:
@@ -198,6 +216,7 @@ def main():
             continue
 
         pcap_files = sorted(category_dir.rglob("*.pcap"))
+        print()
         print(f"Category {category}: {len(pcap_files)} captures")
 
         for index, pcap_path in enumerate(pcap_files, start=1):
@@ -213,15 +232,30 @@ def main():
                 f"errors={result['errors']}"
             )
 
-    REPORT_PATH.parent.mkdir(exist_ok=True)
+    run_dir.mkdir(parents=True, exist_ok=True)
 
-    with REPORT_PATH.open("w", newline="", encoding="utf-8-sig") as csv_file:
+    with (run_dir / "dataset_evaluation.csv").open(
+        "w", newline="", encoding="utf-8-sig"
+    ) as csv_file:
         writer = csv.DictWriter(csv_file, fieldnames=CSV_FIELDS, extrasaction="ignore")
         writer.writeheader()
         writer.writerows(results)
 
-    print_summary(results, max_packets)
-    print(f"Report saved in {REPORT_PATH.resolve()}")
+    header = [
+        f"Run: {run_name}",
+        f"Dataset: {dataset_dir}",
+        f"Packets read per capture: {max_packets if max_packets else 'all'}",
+        ""
+    ]
+    summary_text = chr(10).join(header + build_summary(results, max_packets))
+
+    (run_dir / "summary.txt").write_text(summary_text + chr(10), encoding="utf-8")
+
+    print()
+    print("=== Summary ===")
+    print(summary_text)
+    print()
+    print(f"Results saved in {run_dir.resolve()}")
 
 if __name__ == "__main__":
     main()
