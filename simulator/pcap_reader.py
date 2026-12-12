@@ -1,6 +1,6 @@
 from collections import Counter
 from scapy.all import PcapReader, IP, TCP
-from datetime import datetime
+from datetime import datetime, timezone
 from firewall.firewall import MALFORMED_OPERATION
 from firewall.packet import Packet
 
@@ -78,7 +78,11 @@ class PcapReaderService:
             destination_port=destination_port,
             operation=message["operation"],
             direction=direction,
-            timestamp=datetime.fromtimestamp(float(captured_packet.time)),
+            # UTC (without time zone info), so results do not depend on the
+            # time zone of the computer that runs the analysis.
+            timestamp=datetime.fromtimestamp(
+                float(captured_packet.time), tz=timezone.utc
+            ).replace(tzinfo=None),
             function_code=message["function_code"],
             transaction_id=message["transaction_id"]
         )

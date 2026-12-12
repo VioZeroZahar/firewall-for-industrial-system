@@ -4,15 +4,16 @@ Usage:
     python evaluate_dataset.py                    # first 5000 packets of each capture
     python evaluate_dataset.py --max-packets 0    # whole captures (slow)
     python evaluate_dataset.py --dataset "path/to/Modbus Dataset"
+    python evaluate_dataset.py --log-utc-offset-hours 3   # attack logs are UTC+3
 
 Every run is saved in its own folder, reports/runs/<date_time>/, so earlier
 results are never overwritten:
     dataset_evaluation.csv   one row per capture
     summary.txt              the summary printed at the end
 
-Important: the folder (benign / attack) is NOT a per-message label. The attack
-captures also contain normal traffic, so the numbers below describe what the
-firewall does with the traffic. They are not detection metrics (TP/FP/...).
+Metrics (TP, FP, FN, TN, precision, recall, F1, accuracy) use approximate
+per-message labels built from the attack logs (see evaluation/ground_truth.py).
+The capture folder alone is not a label: attack captures also contain normal traffic.
 """
 
 import argparse
@@ -21,6 +22,8 @@ from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
+from evaluation.ground_truth import AttackWindows, label_message
+from evaluation.metrics import compute_metrics, format_rate
 from firewall.logger import FirewallLogger
 from firewall.topology import create_firewall
 from simulator.pcap_reader import PcapReaderService
@@ -29,6 +32,9 @@ DEFAULT_DATASET_DIR = Path("dataset") / "Modbus Dataset"
 DEFAULT_OUTPUT_DIR = Path("reports") / "runs"
 DEFAULT_MAX_PACKETS = 5000
 CATEGORIES = ("benign", "attack")
+LOG_SCENARIOS = ("compromised-scada", "compromised-ied")
+SCENARIOS = ("external", "compromised-scada", "compromised-ied")
+CONFUSION_KEYS = ("tp", "fp", "fn", "tn")
 
 CSV_FIELDS = [
     "category",
@@ -39,6 +45,10 @@ CSV_FIELDS = [
     "allowed",
     "blocked",
     "unknown",
+    "tp",
+    "fp",
+    "fn",
+    "tn",
     "port502_malformed",
     "stacked_segments",
     "tcp_other_port",
@@ -55,7 +65,19 @@ def format_counter(counter):
 def percent(part, whole):
     return f"{100 * part / whole:.2f}%" if whole else "n/a"
 
-def evaluate_capture(pcap_path, category, dataset_dir, max_packets):
+def load_attack_windows(dataset_dir, utc_offset_hours):
+    """Read the attack logs of the scenarios that need them."""
+    windows = {}
+
+    for scenario in LOG_SCENARIOS:
+        log_files = sorted((dataset_dir / "attack" / scenario).rglob("*.csv"))
+
+        if log_files:
+            windows[scenario] = AttackWindows.from_logs(log_files, utc_offset_hours)
+
+    return windows
+
+def evaluate_capture(pcap_path, category, dataset_dir, max_packets, windows):
     # A new firewall for every capture, so tracked requests never leak between files.
     firewall = create_firewall(logger=FirewallLogger(enabled=False))
     reader = PcapReaderService(str(pcap_path))
@@ -64,6 +86,7 @@ def evaluate_capture(pcap_path, category, dataset_dir, max_packets):
     blocked_sources = Counter()
     error_message = ""
     relative_path = pcap_path.relative_to(dataset_dir)
+    scenario = relative_path.parts[1] if category == "attack" else None
 
     try:
         decisions = reader.inspect_capture(
@@ -88,12 +111,21 @@ def evaluate_capture(pcap_path, category, dataset_dir, max_packets):
             else:
                 counts["unknown"] += 1
 
+            label = label_message(item["packet"], scenario, windows.get(scenario))
+
+            if label is not None and action in ("ALLOW", "BLOCK"):
+                if label == "attack":
+                    counts["tp" if action == "BLOCK" else "fn"] += 1
+                else:
+                    counts["fp" if action == "BLOCK" else "tn"] += 1
+
     except Exception as exc:
         error_message = f"{type(exc).__name__}: {exc}"
         counts["errors"] += 1
 
     return {
         "category": category,
+        "scenario": scenario,
         "group": "/".join(relative_path.parts[:2]),
         "file": relative_path.as_posix(),
         "packets_scanned": reader.stats["packets_scanned"],
@@ -101,6 +133,10 @@ def evaluate_capture(pcap_path, category, dataset_dir, max_packets):
         "allowed": counts["allowed"],
         "blocked": counts["blocked"],
         "unknown": counts["unknown"],
+        "tp": counts["tp"],
+        "fp": counts["fp"],
+        "fn": counts["fn"],
+        "tn": counts["tn"],
         "port502_malformed": reader.stats["port502_malformed"],
         "stacked_segments": reader.stats["stacked_segments"],
         "tcp_other_port": reader.stats["tcp_other_port"],
@@ -113,6 +149,57 @@ def evaluate_capture(pcap_path, category, dataset_dir, max_packets):
         "_reasons": reasons,
         "_sources": blocked_sources
     }
+
+def confusion_totals(rows):
+    return {key: sum(row[key] for row in rows) for key in CONFUSION_KEYS}
+
+def metrics_line(name, totals):
+    metrics = compute_metrics(**totals)
+
+    return (
+        f"  {name}: TP={totals['tp']} FN={totals['fn']} FP={totals['fp']} TN={totals['tn']}"
+        f" | precision={format_rate(metrics['precision'])}"
+        f" recall={format_rate(metrics['recall'])}"
+        f" F1={format_rate(metrics['f1'])}"
+        f" accuracy={format_rate(metrics['accuracy'])}"
+    )
+
+def build_metrics_summary(results):
+    """Return the metrics section of the summary as text lines."""
+    benign_rows = [r for r in results if r["category"] == "benign"]
+    attack_rows = [r for r in results if r["category"] == "attack"]
+
+    if not attack_rows:
+        return []
+
+    lines = [
+        "",
+        "METRICS (approximate labels, positive = attack, BLOCK = predicted attack)",
+        metrics_line("benign captures", confusion_totals(benign_rows)),
+    ]
+    reliable_rows = list(benign_rows)
+
+    for scenario in SCENARIOS:
+        rows = [r for r in attack_rows if r["scenario"] == scenario]
+
+        if not rows:
+            continue
+
+        note = " (labels less reliable)" if scenario == "compromised-ied" else ""
+        lines.append(metrics_line(scenario + note, confusion_totals(rows)))
+
+        if scenario != "compromised-ied":
+            reliable_rows.extend(rows)
+
+    lines.append(
+        metrics_line("OVERALL (benign + external + compromised-scada)", confusion_totals(reliable_rows))
+    )
+    lines.append(
+        "  Labels come from the attack logs (time interval + target IP). Normal traffic "
+        "inside an attack interval counts as attack."
+    )
+
+    return lines
 
 def build_summary(results, max_packets):
     """Return the summary as a list of text lines."""
@@ -167,11 +254,7 @@ def build_summary(results, max_packets):
                 f"{sum(r['blocked'] for r in group_rows)}"
             )
 
-    lines.append("")
-    lines.append(
-        "Reading guide: BENIGN should be (almost) all ALLOW. ATTACK captures "
-        "also contain normal traffic, so their BLOCK share is not a detection rate."
-    )
+    lines.extend(build_metrics_summary(results))
 
     return lines
 
@@ -193,6 +276,12 @@ def parse_args():
         default=str(DEFAULT_OUTPUT_DIR),
         help="folder where one sub-folder per run is created"
     )
+    parser.add_argument(
+        "--log-utc-offset-hours",
+        type=float,
+        default=0.0,
+        help="attack log timestamps are UTC plus this many hours (see check_alignment.py)"
+    )
     return parser.parse_args()
 
 def main():
@@ -206,6 +295,21 @@ def main():
 
     run_name = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
     run_dir = Path(args.output_dir) / run_name
+
+    print("Reading attack logs...")
+    windows = load_attack_windows(dataset_dir, args.log_utc_offset_hours)
+    log_lines = []
+
+    for scenario, scenario_windows in windows.items():
+        log_lines.append(
+            f"Attack logs {scenario}: {scenario_windows.event_count} events, "
+            f"{scenario_windows.interval_count} intervals, "
+            f"{scenario_windows.skipped_rows} rows skipped"
+        )
+
+    for line in log_lines:
+        print(line)
+
     results = []
 
     for category in CATEGORIES:
@@ -220,7 +324,7 @@ def main():
         print(f"Category {category}: {len(pcap_files)} captures")
 
         for index, pcap_path in enumerate(pcap_files, start=1):
-            result = evaluate_capture(pcap_path, category, dataset_dir, max_packets)
+            result = evaluate_capture(pcap_path, category, dataset_dir, max_packets, windows)
             results.append(result)
 
             print(
@@ -245,8 +349,8 @@ def main():
         f"Run: {run_name}",
         f"Dataset: {dataset_dir}",
         f"Packets read per capture: {max_packets if max_packets else 'all'}",
-        ""
-    ]
+        f"Attack log time offset: UTC{args.log_utc_offset_hours:+g} hours"
+    ] + log_lines + [""]
     summary_text = chr(10).join(header + build_summary(results, max_packets))
 
     (run_dir / "summary.txt").write_text(summary_text + chr(10), encoding="utf-8")
