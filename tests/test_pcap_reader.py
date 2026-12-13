@@ -123,3 +123,37 @@ def test_traffic_on_other_ports_is_not_inspected(tmp_path):
 
     assert decisions == []
     assert reader.stats["tcp_other_port"] == 1
+
+
+def inspect_with_limit(tmp_path, segments, max_messages_per_segment):
+    pcap_file = tmp_path / "capture.pcap"
+    scapy_all.wrpcap(str(pcap_file), segments)
+
+    reader = PcapReaderService(
+        str(pcap_file), max_messages_per_segment=max_messages_per_segment
+    )
+    firewall = create_firewall(logger=FirewallLogger(enabled=False))
+    decisions = reader.inspect_capture(
+        firewall, max_packets=100, max_messages=100, verbose=False
+    )
+
+    return reader, decisions
+
+def test_stacked_segment_is_blocked_when_a_limit_is_set(tmp_path):
+    payload = modbus_frame(1, 3, READ_DATA) + modbus_frame(2, 3, READ_DATA)
+
+    reader, decisions = inspect_with_limit(tmp_path, [
+        tcp_segment(SCADA_IP, IED, 40000, 502, payload),
+    ], max_messages_per_segment=1)
+
+    assert actions(decisions) == ["BLOCK"]
+    assert reasons(decisions) == ["STACKED_MODBUS_FRAMES"]
+    assert reader.stats["stacked_segments"] == 1
+
+def test_single_message_segment_is_allowed_when_a_limit_is_set(tmp_path):
+    _, decisions = inspect_with_limit(tmp_path, [
+        tcp_segment(SCADA_IP, IED, 40000, 502, modbus_frame(1, 3, READ_DATA)),
+    ], max_messages_per_segment=1)
+
+    assert actions(decisions) == ["ALLOW"]
+

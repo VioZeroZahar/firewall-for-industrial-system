@@ -1,12 +1,15 @@
 from collections import Counter
 from scapy.all import PcapReader, IP, TCP
 from datetime import datetime, timezone
-from firewall.firewall import MALFORMED_OPERATION
+from firewall.firewall import MALFORMED_OPERATION, STACKED_OPERATION
 from firewall.packet import Packet
 
 class PcapReaderService:
-    def __init__(self, file_path):
+    # max_messages_per_segment: a segment with more Modbus messages than this is
+    # blocked as a whole (stacked frames). None = no limit.
+    def __init__(self, file_path, max_messages_per_segment=None):
         self.file_path = file_path
+        self.max_messages_per_segment = max_messages_per_segment
         # Counters filled by inspect_capture: packets read, traffic that is not
         # Modbus, malformed port 502 segments, segments with several messages.
         self.stats = Counter()
@@ -141,6 +144,16 @@ class PcapReaderService:
                     }]
                 elif len(messages) > 1:
                     self.stats["stacked_segments"] += 1
+
+                    if (
+                        self.max_messages_per_segment is not None
+                        and len(messages) > self.max_messages_per_segment
+                    ):
+                        messages = [{
+                            "transaction_id": None,
+                            "function_code": None,
+                            "operation": STACKED_OPERATION
+                        }]
 
                 for message in messages:
                     packet=self.create_packet(captured_packet, message)

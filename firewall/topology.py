@@ -29,14 +29,26 @@ MODBUS_PORT = 502
 # Function codes seen in the BENIGN captures: 1-4 read coils / discrete inputs /
 # holding registers / input registers, 5 write single coil, 6 write single register.
 ALLOWED_FUNCTION_CODES = [1, 2, 3, 4, 5, 6]
+
+# Thresholds chosen from the measurements in the BENIGN captures (calibrate_rates.py):
+# - one source and one destination sent at most 44 requests and 1 WRITE in a
+#   fixed second, so a sliding second cannot exceed 88 requests and 2 WRITEs;
+# - the slowest benign response took 47.2 seconds.
+MAX_REQUESTS_PER_SECOND = 100
+MAX_WRITES_PER_SECOND = 2
+REQUEST_TIMEOUT_SECONDS = 60.0
+
+# BENIGN captures have no segment with more than one Modbus message.
+MAX_MESSAGES_PER_SEGMENT = 1
+
 def build_rules():
     """Return the allow rules. Everything that matches no rule is blocked.
 
     WRITE is allowed here because the BENIGN captures contain legitimate
     single-coil / single-register writes (function codes 5 and 6) sent by the
-    SCADA. They are only accepted from a SCADA HMI towards an IED. PLC responses
-    need no rule: the firewall allows them only if they match an earlier,
-    authorized request.
+    SCADA. They are only accepted from a SCADA HMI towards an IED, and only for
+    the function codes in ALLOWED_FUNCTION_CODES. PLC responses need no rule:
+    the firewall allows them only if they match an earlier, authorized request.
     """
     return [
         FirewallRule(
@@ -52,5 +64,13 @@ def build_rules():
     ]
 
 def create_firewall(**firewall_options):
-    """Create a Firewall with the dataset rules (extra options go to Firewall)."""
+    """Create a Firewall with the dataset rules and thresholds.
+
+    Extra options go to Firewall and replace the defaults. Pass None to
+    max_requests_per_window or max_writes_per_window to switch a rate limit off.
+    """
+    firewall_options.setdefault("request_timeout", REQUEST_TIMEOUT_SECONDS)
+    firewall_options.setdefault("max_requests_per_window", MAX_REQUESTS_PER_SECOND)
+    firewall_options.setdefault("max_writes_per_window", MAX_WRITES_PER_SECOND)
+
     return Firewall(rules=build_rules(), **firewall_options)
