@@ -153,6 +153,14 @@ How to read this:
 
 `plot_results.py` reads the `dataset_evaluation.csv` of two or more runs and draws `reports/charts/compare_metrics.png` (precision, recall and F1 per scenario) and `reports/charts/block_reasons.png` (why ATTACK messages were blocked). Compare runs made with the same `--max-packets`, so that only the firewall changes.
 
+![Metrics before and after](reports/charts/compare_metrics.png)
+
+Blue is the firewall before the rate limits and the stacked-frame rule, orange is after. The external attacker stays at 100%. For compromised-scada, recall goes from 0.3% to 88.9%. Labels are approximate.
+
+![Why messages were blocked](reports/charts/block_reasons.png)
+
+Block reasons in the ATTACK captures after the changes. Most of the 1,893 unsolicited responses are IED responses to requests that had already been blocked, so that bar is partly a consequence of the rate limit.
+
 ## Attacks that try to bypass the rules
 
 `python demo_bypass.py` sends synthetic Modbus messages through the dataset firewall and shows the decision. "Normal" messages must be allowed, "attack" messages must be stopped, and "cannot stop" are attacks that look like normal traffic, which this kind of firewall cannot tell apart.
