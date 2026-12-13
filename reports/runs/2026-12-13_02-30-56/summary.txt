@@ -1,0 +1,52 @@
+Run: 2026-12-13_02-30-56
+Dataset: dataset\Modbus Dataset
+Packets read per capture: 5000
+Attack log time offset: UTC+0 hours
+Firewall settings: response timeout 60 s, max requests/s 100, max writes/s 2, max messages per segment 1
+Attack logs compromised-scada: 1279853 events, 1191 intervals, 8306 rows skipped
+Attack logs compromised-ied: 676 events, 474 intervals, 0 rows skipped
+
+NOTE: only the first 5000 packets of each capture were read.
+
+BENIGN (62 captures)
+  Modbus messages: 56441
+  ALLOW: 56416 (99.96%)
+  BLOCK: 25 (0.04%)
+  Malformed port 502 segments (blocked): 0
+  Segments with several Modbus messages (stacked): 0
+  Non-Modbus traffic ignored: TCP other ports=6955, non IPv4/TCP=1587
+  Captures with 0 Modbus messages: 1
+  Captures with errors: 0
+  Block reasons: UNSOLICITED_PLC_RESPONSE: 25
+  Blocked source IPs: 185.175.0.4: 11; 185.175.0.8: 10; 185.175.0.5: 4
+  Per group (messages / ALLOW / BLOCK):
+    benign/central-agent: 0 / 0 / 0
+    benign/ied1a: 7186 / 7182 / 4
+    benign/ied1b: 7000 / 6998 / 2
+    benign/ied4c: 7253 / 7249 / 4
+    benign/network-wide-pcap-capture: 17534 / 17523 / 11
+    benign/scada-hmi: 17468 / 17464 / 4
+
+ATTACK (108 captures)
+  Modbus messages: 86741
+  ALLOW: 80708 (93.04%)
+  BLOCK: 6033 (6.96%)
+  Malformed port 502 segments (blocked): 2
+  Segments with several Modbus messages (stacked): 35
+  Non-Modbus traffic ignored: TCP other ports=60131, non IPv4/TCP=2587
+  Captures with 0 Modbus messages: 9
+  Captures with errors: 0
+  Block reasons: RATE_LIMIT_EXCEEDED: 2847; UNSOLICITED_PLC_RESPONSE: 1893; SOURCE_IP_NOT_ALLOWED: 1256; STACKED_MODBUS_FRAMES: 35; MALFORMED_MODBUS_FRAME: 2
+  Blocked source IPs: 185.175.0.3: 2879; 185.175.0.5: 1882; 185.175.0.7: 1258; 185.175.0.4: 11; 185.175.0.8: 3
+  Per group (messages / ALLOW / BLOCK):
+    attack/compromised-ied: 31714 / 31706 / 8
+    attack/compromised-scada: 48956 / 44189 / 4767
+    attack/external: 6071 / 4813 / 1258
+
+METRICS (approximate labels, positive = attack, BLOCK = predicted attack)
+  benign captures: FP=25 TN=56416 | false positive rate=0.04%
+  external: TP=1258 FN=0 FP=0 TN=4813 | precision=100.00% recall=100.00% F1=100.00% accuracy=100.00%
+  compromised-scada: TP=4748 FN=594 FP=19 TN=43595 | precision=99.60% recall=88.88% F1=93.94% accuracy=98.75%
+  compromised-ied (labels less reliable): TP=1 FN=34 FP=7 TN=31672 | precision=12.50% recall=2.86% F1=4.65% accuracy=99.87%
+  OVERALL (benign + external + compromised-scada): TP=6006 FN=594 FP=44 TN=104824 | precision=99.27% recall=91.00% F1=94.96% accuracy=99.43%
+  Labels come from the attack logs (time interval + target IP). Normal traffic inside an attack interval counts as attack.
