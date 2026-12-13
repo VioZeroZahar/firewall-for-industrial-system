@@ -52,6 +52,7 @@ firewall/
 simulator/
   pcap_reader.py   reads PCAP files, extracts Modbus messages
   traffic_generator.py, attack_simulator.py   synthetic scenarios
+  bypass_scenarios.py   attacks that try to get past the rules
 evaluation/
   ground_truth.py  approximate per-message labels from the attack logs
   metrics.py       TP, FP, FN, TN, precision, recall, F1, accuracy
@@ -61,12 +62,14 @@ check_alignment.py    estimates the time offset between attack logs and captures
 calibrate_rates.py    measures rates and delays to choose the thresholds
 inspect_pcap.py       shows every message of one capture and its decision
 main.py, demo_attacks.py   demo with simulated traffic
-reports/              saved evaluation runs
+demo_bypass.py        shows how the firewall reacts to bypass attempts
+plot_results.py       charts that compare evaluation runs
+reports/              saved evaluation runs (runs/) and charts (charts/)
 ```
 
 ## Requirements and installation
 
-Python 3.11, Scapy 2.8.0, pytest 9.1.1.
+Python 3.11, Scapy 2.8.0, pytest 9.1.1. The charts need matplotlib (used only by `plot_results.py`).
 
 ```bash
 git clone https://github.com/VioZeroZahar/firewall-for-industrial-system.git
@@ -82,11 +85,13 @@ python -m pip install -r requirements.txt
 python -m pytest tests -v                  # automated tests
 python main.py                             # one legitimate request and four simulated attacks
 python demo_attacks.py                     # the same attacks with a summary
+python demo_bypass.py                      # attacks that try to bypass the rules
 python inspect_pcap.py "<capture.pcap>"    # every message of one capture and its decision
 python evaluate_dataset.py                 # whole dataset, first 5000 packets of each capture
 python evaluate_dataset.py --max-packets 0 # whole captures (slow)
 python check_alignment.py                  # time offset between attack logs and captures
 python calibrate_rates.py                  # rates and delays used to choose thresholds
+python plot_results.py reports/runs/<before> reports/runs/<after>   # charts
 ```
 
 `main.py` and `demo_attacks.py` use a small synthetic network (192.168.1.x) and their own read-only rule. They are independent of the dataset rules.
@@ -144,9 +149,39 @@ How to read this:
 - Message counts differ slightly between the runs, because a stacked segment now counts as one blocked message.
 - The 25 remaining BENIGN blocks are responses whose request is not in the same capture file: 19 of them are the first or second message of a file, which fits captures that are cut into 100 MB files.
 
+### Charts
+
+`plot_results.py` reads the `dataset_evaluation.csv` of two or more runs and draws `reports/charts/compare_metrics.png` (precision, recall and F1 per scenario) and `reports/charts/block_reasons.png` (why ATTACK messages were blocked). Compare runs made with the same `--max-packets`, so that only the firewall changes.
+
+## Attacks that try to bypass the rules
+
+`python demo_bypass.py` sends synthetic Modbus messages through the dataset firewall and shows the decision. "Normal" messages must be allowed, "attack" messages must be stopped, and "cannot stop" are attacks that look like normal traffic, which this kind of firewall cannot tell apart.
+
+| Scenario | Type | Result | Reason |
+|---|---|---|---|
+| Normal read by the SCADA | normal | ALLOWED | - |
+| Normal write of one coil by the SCADA | normal | ALLOWED | - |
+| Normal read and its response | normal | ALLOWED | - |
+| Write from an unknown host (185.175.0.7) | attack | BLOCKED | SOURCE_IP_NOT_ALLOWED |
+| Write of multiple registers (function code 16) | attack | BLOCKED | FUNCTION_CODE_NOT_ALLOWED |
+| Read/write of multiple registers (function code 23) | attack | BLOCKED | OPERATION_NOT_ALLOWED |
+| Diagnostics request (function code 8) | attack | BLOCKED | OPERATION_NOT_ALLOWED |
+| Malformed frame (wrong length or protocol ID) | attack | BLOCKED | MALFORMED_MODBUS_FRAME |
+| Several requests stacked in one segment | attack | BLOCKED | STACKED_MODBUS_FRAMES |
+| Flood of 10 writes from the SCADA address | attack | PARTLY BLOCKED (8 of 10) | RATE_LIMIT_EXCEEDED |
+| Flood of 150 reads from the SCADA address | attack | PARTLY BLOCKED (50 of 150) | RATE_LIMIT_EXCEEDED |
+| Replay of a response that was already delivered | attack | BLOCKED | UNSOLICITED_PLC_RESPONSE |
+| Response with a guessed transaction ID | attack | BLOCKED | UNSOLICITED_PLC_RESPONSE |
+| Response from a different IED | attack | BLOCKED | UNSOLICITED_PLC_RESPONSE |
+| Response delayed by 90 seconds | attack | BLOCKED | UNSOLICITED_PLC_RESPONSE |
+| Spoofed SCADA address, normal read at a normal rate | cannot stop | NOT BLOCKED | looks exactly like a normal read |
+| Falsified values inside a matching response | cannot stop | NOT BLOCKED | register values are not inspected |
+
+A flood is stopped only after it passes the rate limit: the first 2 writes (or 100 reads) in a second still go through.
+
 ## Tests
 
-77 automated tests (`python -m pytest tests -v`):
+102 automated tests (`python -m pytest tests -v`):
 
 | File | Tests | Covers |
 |---|---|---|
@@ -157,6 +192,8 @@ How to read this:
 | `test_rate_limits.py` | 12 | Request and WRITE rate limits, floods, stacked segments |
 | `test_ground_truth.py` | 11 | Attack log reading and message labels |
 | `test_metrics.py` | 5 | Metric formulas |
+| `test_bypass_scenarios.py` | 20 | The bypass attempts and the normal messages of the demo |
+| `test_plot_results.py` | 5 | Reading runs and computing the numbers used by the charts |
 
 ## Known limitations
 
@@ -170,7 +207,7 @@ How to read this:
 
 ## Planned work
 
-Attack scenarios that try to bypass the rules, request-only metrics, charts that compare runs, and a full run over the whole captures.
+Request-only metrics, and a full run over the whole captures.
 
 ## Disclaimer
 
