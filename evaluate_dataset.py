@@ -5,6 +5,11 @@ Usage:
     python evaluate_dataset.py --max-packets 0    # whole captures (slow)
     python evaluate_dataset.py --dataset "path/to/Modbus Dataset"
     python evaluate_dataset.py --log-utc-offset-hours 3   # attack logs are UTC+3
+    python evaluate_dataset.py --max-writes-per-second 0  # switch the WRITE limit off
+
+The firewall settings (timeout, rate limits, stacked frames) default to the values
+in firewall/topology.py. A value of 0 switches a limit off, which is useful to
+compare results with and without a rule.
 
 Every run is saved in its own folder, reports/runs/<date_time>/, so earlier
 results are never overwritten:
@@ -25,7 +30,13 @@ from pathlib import Path
 from evaluation.ground_truth import AttackWindows, label_message
 from evaluation.metrics import compute_metrics, format_rate
 from firewall.logger import FirewallLogger
-from firewall.topology import create_firewall
+from firewall.topology import (
+    MAX_MESSAGES_PER_SEGMENT,
+    MAX_REQUESTS_PER_SECOND,
+    MAX_WRITES_PER_SECOND,
+    REQUEST_TIMEOUT_SECONDS,
+    create_firewall,
+)
 from simulator.pcap_reader import PcapReaderService
 
 DEFAULT_DATASET_DIR = Path("dataset") / "Modbus Dataset"
@@ -77,10 +88,12 @@ def load_attack_windows(dataset_dir, utc_offset_hours):
 
     return windows
 
-def evaluate_capture(pcap_path, category, dataset_dir, max_packets, windows):
+def evaluate_capture(pcap_path, category, dataset_dir, max_packets, windows, settings):
     # A new firewall for every capture, so tracked requests never leak between files.
-    firewall = create_firewall(logger=FirewallLogger(enabled=False))
-    reader = PcapReaderService(str(pcap_path))
+    firewall = create_firewall(logger=FirewallLogger(enabled=False), **settings["firewall"])
+    reader = PcapReaderService(
+        str(pcap_path), max_messages_per_segment=settings["max_messages_per_segment"]
+    )
     counts = Counter()
     reasons = Counter()
     blocked_sources = Counter()
@@ -163,6 +176,7 @@ def metrics_line(name, totals):
         f" F1={format_rate(metrics['f1'])}"
         f" accuracy={format_rate(metrics['accuracy'])}"
     )
+
 def benign_line(totals):
     # The benign captures contain no attacks, so only the false positives matter.
     metrics = compute_metrics(**totals)
@@ -285,6 +299,30 @@ def parse_args():
         help="folder where one sub-folder per run is created"
     )
     parser.add_argument(
+        "--request-timeout",
+        type=float,
+        default=REQUEST_TIMEOUT_SECONDS,
+        help="seconds a response may take after its request"
+    )
+    parser.add_argument(
+        "--max-requests-per-second",
+        type=int,
+        default=MAX_REQUESTS_PER_SECOND,
+        help="requests allowed per second for one source and destination (0 = no limit)"
+    )
+    parser.add_argument(
+        "--max-writes-per-second",
+        type=int,
+        default=MAX_WRITES_PER_SECOND,
+        help="WRITE requests allowed per second for one source and destination (0 = no limit)"
+    )
+    parser.add_argument(
+        "--max-messages-per-segment",
+        type=int,
+        default=MAX_MESSAGES_PER_SEGMENT,
+        help="Modbus messages allowed in one TCP segment (0 = no limit)"
+    )
+    parser.add_argument(
         "--log-utc-offset-hours",
         type=float,
         default=0.0,
@@ -300,6 +338,21 @@ def main():
     if not dataset_dir.exists():
         print(f"Dataset directory does not exist: {dataset_dir}")
         return
+
+    settings = {
+        "firewall": {
+            "request_timeout": args.request_timeout,
+            "max_requests_per_window": args.max_requests_per_second or None,
+            "max_writes_per_window": args.max_writes_per_second or None,
+        },
+        "max_messages_per_segment": args.max_messages_per_segment or None,
+    }
+    settings_line = (
+        f"Firewall settings: response timeout {args.request_timeout:g} s, "
+        f"max requests/s {args.max_requests_per_second or 'off'}, "
+        f"max writes/s {args.max_writes_per_second or 'off'}, "
+        f"max messages per segment {args.max_messages_per_segment or 'off'}"
+    )
 
     run_name = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
     run_dir = Path(args.output_dir) / run_name
@@ -332,7 +385,7 @@ def main():
         print(f"Category {category}: {len(pcap_files)} captures")
 
         for index, pcap_path in enumerate(pcap_files, start=1):
-            result = evaluate_capture(pcap_path, category, dataset_dir, max_packets, windows)
+            result = evaluate_capture(pcap_path, category, dataset_dir, max_packets, windows, settings)
             results.append(result)
 
             print(
@@ -357,7 +410,8 @@ def main():
         f"Run: {run_name}",
         f"Dataset: {dataset_dir}",
         f"Packets read per capture: {max_packets if max_packets else 'all'}",
-        f"Attack log time offset: UTC{args.log_utc_offset_hours:+g} hours"
+        f"Attack log time offset: UTC{args.log_utc_offset_hours:+g} hours",
+        settings_line
     ] + log_lines + [""]
     summary_text = chr(10).join(header + build_summary(results, max_packets))
 
