@@ -163,6 +163,14 @@ def metrics_line(name, totals):
         f" F1={format_rate(metrics['f1'])}"
         f" accuracy={format_rate(metrics['accuracy'])}"
     )
+def benign_line(totals):
+    # The benign captures contain no attacks, so only the false positives matter.
+    metrics = compute_metrics(**totals)
+
+    return (
+        f"  benign captures: FP={totals['fp']} TN={totals['tn']}"
+        f" | false positive rate={format_rate(metrics['false_positive_rate'])}"
+    )
 
 def build_metrics_summary(results):
     """Return the metrics section of the summary as text lines."""
@@ -175,7 +183,7 @@ def build_metrics_summary(results):
     lines = [
         "",
         "METRICS (approximate labels, positive = attack, BLOCK = predicted attack)",
-        metrics_line("benign captures", confusion_totals(benign_rows)),
+        benign_line(confusion_totals(benign_rows)),
     ]
     reliable_rows = list(benign_rows)
 
