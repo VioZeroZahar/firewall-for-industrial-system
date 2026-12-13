@@ -1,5 +1,4 @@
 from datetime import datetime
-from os import times
 import time
 from firewall.packet import Packet
 from firewall.rules import FirewallRule
@@ -78,7 +77,7 @@ def test_wrong_direction_is_blocked():
 
     assert decision["action"]=="BLOCK"
 
-def test_athorized_plc_response_is_allowed():
+def test_authorized_plc_response_is_allowed():
     firewall=create_test_firewall()
 
     request=create_packet()
@@ -143,6 +142,8 @@ def test_response_with_wrong_function_code_is_blocked():
     )
 
     decision=firewall.inspect_packet(response)
+    assert decision["action"]=="BLOCK"
+    assert decision["reason"]=="UNSOLICITED_PLC_RESPONSE"
 
 def test_expired_request_response_is_blocked():
     firewall = create_test_firewall()

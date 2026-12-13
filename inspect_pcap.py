@@ -1,7 +1,7 @@
 """Run the firewall on ONE capture and print every Modbus message and decision.
 
 Usage:
-    python test_pcap.py "dataset/Modbus Dataset/benign/scada-hmi/<folder>/<file>.pcap"
+    python inspect_pcap.py "dataset/Modbus Dataset/benign/scada-hmi/<folder>/<file>.pcap"
 """
 
 import sys
